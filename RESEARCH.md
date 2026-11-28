@@ -20,7 +20,7 @@ CloudLab 有两套可编程接口，**必须选新的那套**：
 - "We provide a Python client library containing both programmatic API bindings and an interactive CLI tool."
 - 关于旧接口："The legacy Portal API should be considered deprecated."
 
-## 一、新 Portal API（推荐）
+## 一、新 Portal API（官方客户端 portal-cli）
 
 ### 获取与安装
 
@@ -169,13 +169,35 @@ modifyExperiment     createReservation       reservationStatus     deleteReserva
 
 ## 四、对 CloudLab skill 的设计含义
 
-1. 首选 `portal-cli`，Python 库作为备选（需要复杂 JSON 构造时）。
-2. 认证优先读 `PORTAL_TOKEN` + `PORTAL_HTTP` 环境变量；退化到节点内 `portal-tokens` 自取。
-3. 必须**解析输出而不是信退出码**；错误时 stderr 是 JSON（`{"code":..,"error":..}`）。
-4. 轮询要有退避（官方要求不要短轮询），并设上限。
-5. 破坏性操作（terminate / delete profile / delete resgroup）必须二次确认或要求显式 flag。
-6. `duration` 默认给小值（如 1 小时），避免占用资源。
-7. 输出建议统一 `--output json`，便于 agent 解析。
+最终实现（`scripts/cloudlab.py`）**没有**采用 `portal-cli`，理由如下：
+
+1. **零依赖可行**：30 个 endpoint 只有 `application/json` 一种 content-type，
+   没有 XML、没有 multipart、没有文件上传；`pyproject.toml` 里的
+   `websockets>=10` 在代码中零引用。Python 标准库 `urllib.request` 足够。
+2. **退出码不可用**：`portal-cli` 把 `typer.Exit(400)` 截断成 `144`，调用方
+   无法据此区分 401（token 过期）和 404（账号不对）。自己发请求能拿到真实
+   HTTP 状态码。
+3. **安装成本**：`portal-cli` 不在 PyPI（同名的 PyPI 包是无关的 Docker 镜像
+   工具），必须 git clone + venv + pip install，约两分钟。零依赖脚本用户
+   拿到即可运行。
+4. **覆盖度**：`portal-cli` 显式排除了 `version` 组；自己实现可以覆盖全部
+   endpoint。
+
+因此设计要点改为：
+
+1. 传输层收敛到 `CloudLabClient`：`get/post/put/patch/delete` 全部走
+   `request()`，URL 拼接、认证头、错误解码只写一遍。
+2. 路径一律补尾斜杠——Portal 对裸路径返回 307，直接请求最终形式可省一次
+   往返并保持 method 不变。
+3. 认证：`~/.config/my-skills/cloudlab/accounts.json`（0600），支持多账号，
+   `--account` / `CLOUDLAB_ACCOUNT` / `current` 文件 / `default` 四级选择；
+   CI 用 `CLOUDLAB_TOKEN` 直接跳过配置文件。
+4. 轮询用指数退避（10s 起翻倍，60s 上限），`--max-wait` 兜底——官方明确
+   要求不要短轮询。
+5. 破坏性操作（terminate / delete）强制 `--yes`，这是 skill 层硬约束。
+6. `duration` 默认 1 小时，避免闲置占用资源（AUP 要求）。
+7. 退出码语义化：`0` 成功、`1` 请求或业务失败、`2` 用法错误；错误以 JSON
+   输出到 stderr，带真实 HTTP `status`。
 
 ## 五、参考链接
 
